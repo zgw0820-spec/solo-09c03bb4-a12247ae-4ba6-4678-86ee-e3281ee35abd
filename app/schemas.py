@@ -91,6 +91,246 @@ def _remap(d: Any, mapping: dict[str, str]) -> Any:
     return out
 
 
+_WINDOW_KEYS = (
+    "window",
+    "window_us",
+    "window_range_us",
+    "schedule_window",
+    "capture_window",
+    "query_window",
+    "time_window",
+    "time_window_us",
+    "tracking_window",
+    "trace_window",
+    "window_query",
+    "schedule_query",
+    "transmission_window",
+    "tx_window",
+    "send_window",
+    "packet_window",
+    "packet_capture_window",
+    "capture",
+    "schedule",
+    "tracking",
+    "schedule_track",
+    "window_track",
+    "track",
+)
+
+_HOP1_WINDOW_KEYS = (
+    "hop1_window",
+    "window_hop1",
+    "hop1_capture_window",
+    "hop1_capture",
+    "capture_hop1",
+    "hop1_schedule_window",
+    "hop1_schedule",
+    "hop1_track",
+)
+_HOP2_WINDOW_KEYS = (
+    "hop2_window",
+    "window_hop2",
+    "hop2_capture_window",
+    "hop2_capture",
+    "capture_hop2",
+    "hop2_schedule_window",
+    "hop2_schedule",
+    "hop2_track",
+)
+
+_WINDOW_HOP_KEYS = {
+    "hop": "hop",
+    "hop_no": "hop",
+    "hop_id": "hop",
+    "selected_hop": "hop",
+    "which_hop": "hop",
+    "hop_number": "hop",
+    "跳": "hop",
+    "第几跳": "hop",
+    "选哪跳": "hop",
+    "选跳": "hop",
+}
+_WINDOW_HOP_INDEX_KEYS = ("hop_index", "hop_idx")
+_WINDOW_START_KEYS = (
+    "start_us",
+    "start_local_us",
+    "start",
+    "from_us",
+    "since_us",
+    "begin_us",
+    "begin",
+    "window_start_us",
+    "start_time_us",
+    "start_local_time_us",
+    "start_at_us",
+    "lo_us",
+    "from_local_us",
+    "start_local",
+)
+_WINDOW_END_KEYS = (
+    "end_us",
+    "end_local_us",
+    "end",
+    "to_us",
+    "until_us",
+    "finish_us",
+    "stop_us",
+    "window_end_us",
+    "end_time_us",
+    "end_local_time_us",
+    "finish_local_us",
+    "end_at_us",
+    "hi_us",
+    "to_local_us",
+    "end_local",
+)
+_WINDOW_OFFSET_KEYS = (
+    "clock_offset_us",
+    "offset_us",
+    "delta_us",
+    "clock_offset",
+    "fixed_offset_us",
+    "offset",
+    "delta",
+)
+_WINDOW_RANGE_KEYS = ("range", "interval", "span", "us_range", "window", "bounds")
+
+_FLAT_START_KEYS = (
+    "window_start_us",
+    "capture_start_us",
+    "track_start_us",
+    "start_local_us",
+    "start_us",
+    "start_time_us",
+    "start",
+    "begin_us",
+    "begin",
+    "from_us",
+)
+_FLAT_END_KEYS = (
+    "window_end_us",
+    "capture_end_us",
+    "track_end_us",
+    "end_local_us",
+    "end_us",
+    "end_time_us",
+    "finish_us",
+    "end",
+    "finish",
+    "to_us",
+)
+
+
+def _normalize_hop_value(v: Any, zero_based: bool = False) -> Optional[int]:
+    if isinstance(v, bool):
+        return None
+    if isinstance(v, int):
+        if zero_based:
+            return v + 1 if v in (0, 1) else None
+        return v if v in (1, 2) else None
+    if isinstance(v, str):
+        s = v.strip().lower().replace("_", "").replace("-", "")
+        if s in ("1", "hop1", "h1", "first", "firsthop", "一跳", "第一跳", "首跳"):
+            return 1
+        if s in ("2", "hop2", "h2", "second", "secondhop", "二跳", "第二跳", "次跳"):
+            return 2
+    return None
+
+
+def normalize_window_spec(raw: Any, implied_hop: Optional[int] = None) -> Optional[dict]:
+    """Coerce the many accepted window spellings into one canonical dict."""
+    if raw is None:
+        return None
+
+    hop = implied_hop
+    hop_present = implied_hop is not None
+    offset: Any = None
+    start: Any = None
+    end: Any = None
+
+    if isinstance(raw, (list, tuple)):
+        if len(raw) == 2:
+            start, end = raw
+        elif len(raw) == 3:
+            hop = _normalize_hop_value(raw[0]) or hop
+            hop_present = True
+            start, end = raw[1], raw[2]
+        else:
+            return None
+        out: dict[str, Any] = {}
+        if hop is not None:
+            out["hop"] = hop
+        if start is not None:
+            out["start_us"] = start
+        if end is not None:
+            out["end_us"] = end
+        return out
+
+    if not isinstance(raw, dict):
+        return None
+
+    d = dict(raw)
+
+    for key, canonical in _WINDOW_HOP_KEYS.items():
+        if key in d:
+            raw_hop = d.pop(key)
+            hop_present = True
+            parsed = _normalize_hop_value(raw_hop)
+            hop = parsed if parsed is not None else raw_hop
+    for key in _WINDOW_HOP_INDEX_KEYS:
+        if key in d:
+            raw_hop = d.pop(key)
+            hop_present = True
+            parsed = _normalize_hop_value(raw_hop, zero_based=True)
+            hop = parsed if parsed is not None else raw_hop
+
+    for key in _WINDOW_OFFSET_KEYS:
+        if key in d:
+            offset = d.pop(key)
+            break
+
+    for key in _WINDOW_START_KEYS:
+        if key in d:
+            start = d.pop(key)
+            break
+    for key in _WINDOW_END_KEYS:
+        if key in d:
+            end = d.pop(key)
+            break
+
+    # {"range": [s, e]} / {"interval": [s, e]} shapes.
+    if start is None or end is None:
+        for key in _WINDOW_RANGE_KEYS:
+            rng = d.get(key)
+            if isinstance(rng, (list, tuple)) and len(rng) == 2:
+                start, end = rng
+                break
+            if isinstance(rng, dict):
+                if start is None:
+                    for sk in _WINDOW_START_KEYS:
+                        if sk in rng:
+                            start = rng[sk]
+                            break
+                if end is None:
+                    for ek in _WINDOW_END_KEYS:
+                        if ek in rng:
+                            end = rng[ek]
+                            break
+
+    out = dict(d)  # preserve unknown keys (pydantic ignores them)
+    if hop is not None:
+        out["hop"] = hop
+    elif hop_present:
+        out["hop"] = None  # explicit but unparseable -> 422, not silent default
+    if start is not None:
+        out["start_us"] = start
+    if end is not None:
+        out["end_us"] = end
+    if offset is not None:
+        out["clock_offset_us"] = offset
+    return out
+
+
 def normalize_payload(raw: Any) -> Any:
     """Apply additive key/nesting compatibility before Pydantic validation."""
     if not isinstance(raw, dict):
@@ -125,6 +365,57 @@ def normalize_payload(raw: Any) -> Any:
             rng.get("min", rng.get("lo")),
             rng.get("max", rng.get("hi")),
         )
+
+    # ---- transmission tracking window ------------------------------------
+    window_spec: Any = None
+    implied_hop: Optional[int] = None
+
+    for key in _HOP1_WINDOW_KEYS:
+        if key in data:
+            window_spec = data.pop(key)
+            implied_hop = 1
+            break
+    if window_spec is None:
+        for key in _HOP2_WINDOW_KEYS:
+            if key in data:
+                window_spec = data.pop(key)
+                implied_hop = 2
+                break
+    if window_spec is None:
+        for key in _WINDOW_KEYS:
+            if key in data and data[key] is not None:
+                window_spec = data.pop(key)
+                break
+
+    # Flat top-level hop + start/end spelling.
+    if window_spec is None:
+        flat_start = next((data[k] for k in _FLAT_START_KEYS if k in data), None)
+        flat_end = next((data[k] for k in _FLAT_END_KEYS if k in data), None)
+        if flat_start is not None and flat_end is not None:
+            flat_hop = None
+            for hk in ("hop", "hop_no", "selected_hop", "hop_number"):
+                if hk in data:
+                    flat_hop = _normalize_hop_value(data[hk])
+                    break
+            if flat_hop is None and "hop_index" in data:
+                flat_hop = _normalize_hop_value(data["hop_index"], zero_based=True)
+            window_spec = {
+                "hop": flat_hop,
+                "start_us": flat_start,
+                "end_us": flat_end,
+            }
+
+    if window_spec is not None:
+        normalized_window = normalize_window_spec(window_spec, implied_hop)
+        if normalized_window is not None:
+            # Do not overwrite a canonical window already supplied.
+            existing = data.get("window")
+            if isinstance(existing, dict):
+                merged = dict(normalized_window)
+                merged.update({k: v for k, v in existing.items() if v is not None})
+                data["window"] = merged
+            else:
+                data["window"] = normalized_window
 
     return data
 
@@ -192,6 +483,73 @@ class FrameIn(BaseModel):
             "second_hop_tx_us",
         ),
     )
+
+
+class WindowQueryIn(BaseModel):
+    """A local-clock time interval on one hop used for capture cross-check."""
+
+    model_config = ConfigDict(populate_by_name=True, extra="ignore")
+
+    @model_validator(mode="before")
+    @classmethod
+    def _normalize(cls, data: Any) -> Any:
+        if isinstance(data, dict):
+            return normalize_window_spec(data)
+        if isinstance(data, (list, tuple)):
+            return normalize_window_spec(data)
+        return data
+
+    hop: int = Field(
+        default=1,
+        description="Hop whose local clock the bounds are read on: 1 or 2.",
+        validation_alias=AliasChoices(
+            "hop", "hop_no", "hop_number", "selected_hop", "hop_id"
+        ),
+    )
+    start_us: int = Field(
+        ...,
+        description="Window start on the selected hop's local clock (us).",
+        validation_alias=AliasChoices(
+            "start_us",
+            "start_local_us",
+            "start",
+            "from_us",
+            "begin_us",
+            "window_start_us",
+        ),
+    )
+    end_us: int = Field(
+        ...,
+        description="Window end (exclusive) on the selected hop clock (us).",
+        validation_alias=AliasChoices(
+            "end_us",
+            "end_local_us",
+            "end",
+            "to_us",
+            "finish_us",
+            "window_end_us",
+        ),
+    )
+    clock_offset_us: Optional[int] = Field(
+        default=None,
+        ge=-OFFSET_BOUND_US,
+        le=OFFSET_BOUND_US,
+        description=(
+            "Fixed clock2-minus-clock1 offset for this window. Defaults to "
+            "the request's offset when it is a single fixed offset."
+        ),
+        validation_alias=AliasChoices(
+            "clock_offset_us", "offset_us", "delta_us", "clock_offset"
+        ),
+    )
+
+    @model_validator(mode="after")
+    def _check_window(self) -> "WindowQueryIn":
+        if self.hop not in (1, 2):
+            raise ValueError("window.hop must be 1 or 2")
+        if self.end_us < self.start_us:
+            raise ValueError("window.end_us must be >= window.start_us")
+        return self
 
 
 class VerifyRequest(BaseModel):
@@ -280,6 +638,22 @@ class VerifyRequest(BaseModel):
         description="Include per-frame scheduled timestamps for debugging.",
         validation_alias=AliasChoices("include_trace", "trace", "with_trace"),
     )
+    window: Optional[WindowQueryIn] = Field(
+        default=None,
+        description=(
+            "Optional capture window for schedule tracking: selected hop, "
+            "local-clock [start_us, end_us), length <= 2 periods."
+        ),
+        validation_alias=AliasChoices(
+            "window",
+            "schedule_window",
+            "capture_window",
+            "query_window",
+            "time_window",
+            "tracking_window",
+            "trace_window",
+        ),
+    )
 
     @model_validator(mode="after")
     def _check_semantics(self) -> "VerifyRequest":
@@ -320,6 +694,13 @@ class VerifyRequest(BaseModel):
                 raise ValueError(
                     f"frames[{idx - 1}]: enqueue_offset_us must be within "
                     "[0, period_us)"
+                )
+
+        if self.window is not None:
+            if self.window.end_us - self.window.start_us > 2 * self.period_us:
+                raise ValueError(
+                    "window length (end_us - start_us) must not exceed "
+                    "two periods (2 * period_us)"
                 )
         return self
 
